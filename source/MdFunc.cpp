@@ -63,9 +63,29 @@ Func *Script::GetBuiltInMdFunc(LPTSTR aFuncName)
 
 #pragma region PerformDynaCall
 
+#ifdef _M_ARM64
+// AAPCS64 argument banks: integer and FP registers are allocated independently, with overflow on the stack.
+extern "C" UINT_PTR DynaCall(size_t stackArgsSize, DWORD_PTR *stackArgs, DWORD_PTR *intRegArgs, DWORD_PTR *fpRegArgs, void *aFunction);
+#else
 extern "C" UINT64 DynaCall(size_t aArgCount, UINT_PTR *aArg, void *aFunction, DWORD aFlag);
+#endif
 extern "C" float GetFloatRetval();
 extern "C" double GetDoubleRetval();
+
+#ifdef _M_ARM64
+// Assign a single argument to the AAPCS64 register bank selected by its type, or to the stack
+// when that bank is full.
+static void MdAddArg(DWORD_PTR *intRegArgs, int &intReg, DWORD_PTR *fpRegArgs, int &fpReg,
+	DWORD_PTR *stackArgs, size_t &stackArgCount, UINT_PTR aValue, bool aIsFloat)
+{
+	if (aIsFloat && fpReg < 8)
+		fpRegArgs[fpReg++] = aValue;
+	else if (!aIsFloat && intReg < 8)
+		intRegArgs[intReg++] = aValue;
+	else
+		stackArgs[stackArgCount++] = aValue;
+}
+#endif
 
 #pragma endregion
 
@@ -404,7 +424,38 @@ bool MdFunc::Call(ResultToken &aResultToken, ExprTokenType *aParam[], int aParam
 		FResult res;
 	};
 	// Make the call
+#ifdef _M_ARM64
+	// Assign each argument to the register bank selected by its type (AAPCS64). Floating-point
+	// values passed by value go in d0-d7; pointers, integers, out/retval and optional parameters
+	// go in x0-x7. Each bank has its own counter, and overflow goes on the stack in parameter order.
+	DWORD_PTR intRegArgs[8] = {};
+	DWORD_PTR fpRegArgs[8] = {};
+	DWORD_PTR *stackArgs = mArgSlots ? (DWORD_PTR *)_alloca(mArgSlots * sizeof(DWORD_PTR)) : nullptr;
+	size_t stackArgCount = 0;
+	int intReg = 0, fpReg = 0;
+	if (mPrototype) // 'this' is the first integer parameter.
+		MdAddArg(intRegArgs, intReg, fpRegArgs, fpReg, stackArgs, stackArgCount, args[0], false);
+	atp = mArgType;
+	for (int ai = first_param_index; ai < mArgSlots; ++ai, ++atp)
+	{
+		bool opt = false;
+		MdType out = MdType::Void;
+		for (; MdType_IsMod(*atp); ++atp)
+		{
+			if (*atp == MdType::Optional)
+				opt = true;
+			else if (MdType_IsOut(*atp))
+				out = *atp;
+		}
+		auto arg_type = *atp;
+		bool is_fp = !opt && out == MdType::Void
+			&& (arg_type == MdType::Float64 || arg_type == MdType::Float32);
+		MdAddArg(intRegArgs, intReg, fpRegArgs, fpReg, stackArgs, stackArgCount, args[ai], is_fp);
+	}
+	rup = DynaCall(stackArgCount * sizeof(DWORD_PTR), stackArgs, intRegArgs, fpRegArgs, mMcFunc);
+#else
 	rup = DynaCall(mArgSlots, args, mMcFunc, mThisCall);
+#endif
 
 	// Convert the return value
 	bool aborted = false;

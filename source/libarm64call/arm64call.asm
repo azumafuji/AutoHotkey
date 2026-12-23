@@ -30,50 +30,19 @@ stack_done
     ldp     x4, x5, [x20, #32]
     ldp     x6, x7, [x20, #48]
     blr     x19
+PerformDynaCall_epilog
     mov     sp, x29
     ldp     x19, x20, [sp, #16]
     ldp     x29, x30, [sp], #32
     ret
+PerformDynaCall_end
     ENDP
 
     EXPORT  DynaCall
 DynaCall PROC
-    ; x0=count, x1=args, x2=target. Raw slots are mirrored to both banks.
-    stp     x29, x30, [sp, #-32]!
-    stp     x19, x20, [sp, #16]
-    mov     x29, sp
-    mov     x19, x2
-    mov     x20, x1
-    subs    x3, x0, #8
-    csel    x3, x3, xzr, hi
-    lsl     x3, x3, #3
-    add     x3, x3, #15
-    and     x3, x3, #0xFFFFFFFFFFFFFFF0
-    sub     sp, sp, x3
-    subs    x4, x0, #8
-    b.le    dc_ready
-    mov     x5, sp
-    add     x6, x20, #64
-dc_copy
-    cbz     x4, dc_ready
-    sub     x4, x4, #1
-    ldr     x7, [x6, x4, lsl #3]
-    str     x7, [x5, x4, lsl #3]
-    b       dc_copy
-dc_ready
-    ldp     d0, d1, [x20]
-    ldp     d2, d3, [x20, #16]
-    ldp     d4, d5, [x20, #32]
-    ldp     d6, d7, [x20, #48]
-    ldp     x0, x1, [x20]
-    ldp     x2, x3, [x20, #16]
-    ldp     x4, x5, [x20, #32]
-    ldp     x6, x7, [x20, #48]
-    blr     x19
-    mov     sp, x29
-    ldp     x19, x20, [sp, #16]
-    ldp     x29, x30, [sp], #32
-    ret
+    ; ARM64 MdFunc entry point. Arguments use the AAPCS64 register-bank layout:
+    ; x0=stack bytes, x1=stack args, x2=integer args, x3=FP args, x4=target.
+    b       PerformDynaCall
     ENDP
 
     EXPORT  GetFloatRetval
@@ -84,4 +53,21 @@ GetFloatRetval PROC
 GetDoubleRetval PROC
     ret
     ENDP
+
+    AREA    |.pdata|, ALIGN=2, READONLY
+    DCD     PerformDynaCall
+    RELOC   2
+    DCD     |$unwind$PerformDynaCall|
+    RELOC   2
+
+    AREA    |.xdata|, ALIGN=2, READONLY
+|$unwind$PerformDynaCall|
+    DCD     (((|$xdata_end$PerformDynaCall| - |$xdata_prolog$PerformDynaCall|)/4) :SHL: 27) :OR: (1 :SHL: 22) :OR: ((PerformDynaCall_end - PerformDynaCall)/4)
+    DCD     (((|$xdata_epilog$PerformDynaCall| - |$xdata_prolog$PerformDynaCall|) :SHL: 22) :OR: ((PerformDynaCall_epilog - PerformDynaCall)/4))
+|$xdata_prolog$PerformDynaCall|
+    DCB     0xE1, 0xC8, 0x02, 0x83, 0xE4
+|$xdata_epilog$PerformDynaCall|
+    DCB     0xE1, 0xC8, 0x02, 0x83, 0xE4
+    ALIGN   4
+|$xdata_end$PerformDynaCall|
     END

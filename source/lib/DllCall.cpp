@@ -97,7 +97,7 @@ static inline UINT_PTR DynaParamToElement(DYNAPARM& parm)
 DYNARESULT DynaCall(int aFlags, void *aFunction, DYNAPARM aParam[], int aParamCount, DWORD &aException
 	, void *aRet, int aRetSize)
 #elif defined(_WIN64)
-DYNARESULT DynaCall(void *aFunction, DYNAPARM aParam[], int aParamCount, DWORD &aException)
+DYNARESULT DynaCall(void *aFunction, DYNAPARM aParam[], int aParamCount, DWORD &aException, bool aVariadic)
 #else
 #error DllCall not supported on this platform
 #endif
@@ -106,6 +106,9 @@ DYNARESULT DynaCall(void *aFunction, DYNAPARM aParam[], int aParamCount, DWORD &
 // return value processing.
 {
 	aException = 0;  // Set default output parameter for caller.
+#ifdef _WIN64
+	(void)aVariadic;
+#endif
 	SetLastError(g->LastError); // v1.0.46.07: In case the function about to be called doesn't change last-error, this line serves to retain the script's previous last-error rather than some arbitrary one produced by AutoHotkey's own internal API calls.  This line has no measurable impact on performance.
 
     DYNARESULT Res = {0}; // This struct is to be returned to caller by value.
@@ -248,14 +251,40 @@ DYNARESULT DynaCall(void *aFunction, DYNAPARM aParam[], int aParamCount, DWORD &
 	{
 		DYNAPARM &param = aParam[i];
 		DWORD_PTR value = DynaParamToElement(param);
-		bool is_fp = !param.passed_by_address
+		bool is_float = !param.passed_by_address
 			&& (param.type == DLL_ARG_FLOAT || param.type == DLL_ARG_DOUBLE);
-		if (is_fp && fpReg < 8)
-			fpRegArgs[fpReg++] = value;
-		else if (!is_fp && intReg < 8)
-			intRegArgs[intReg++] = value;
+		DWORD_PTR fp_value = (param.type == DLL_ARG_FLOAT && !param.passed_by_address)
+			? (DWORD)param.value_int : value; // Clear the upper bits of a single-precision value.
+		if (aVariadic)
+		{
+			// C variadic ABI: every argument is passed in the general-purpose register/stack sequence.
+			if (is_float && fpReg < 8)
+				fpRegArgs[fpReg++] = fp_value; // Also populate FP registers, for non-variadic functions called as CDecl.
+			if (param.type == DLL_ARG_FLOAT && !param.passed_by_address)
+			{
+				// C default argument promotion converts float to double for variadic calls.
+				double promoted = (double)param.value_float;
+				value = *(DWORD_PTR *)&promoted;
+			}
+			if (intReg < 8)
+				intRegArgs[intReg++] = value;
+			else
+				stackArgs[stackArgCount++] = value;
+		}
+		else if (is_float)
+		{
+			if (fpReg < 8)
+				fpRegArgs[fpReg++] = fp_value;
+			else
+				stackArgs[stackArgCount++] = fp_value;
+		}
 		else
-			stackArgs[stackArgCount++] = value;
+		{
+			if (intReg < 8)
+				intRegArgs[intReg++] = value;
+			else
+				stackArgs[stackArgCount++] = value;
+		}
 	}
 	size_t stackArgsSize = stackArgCount * sizeof(DWORD_PTR);
 #else
@@ -565,6 +594,8 @@ BIF_DECL(BIF_DllCall)
 
 	// Determine the type of return value.
 	DYNAPARM return_attrib = {0}; // Init all to default in case ConvertDllArgType() isn't called below. This struct holds the type and other attributes of the function's return value.
+	bool is_variadic = false; // C variadic calling convention (selected by "Variadic", or by "CDecl" on ARM64).
+	(void)is_variadic;
 #ifdef WIN32_PLATFORM
 	int dll_call_mode = DC_CALL_STD; // Set default.  Can be overridden to DC_CALL_CDECL and flags can be OR'd into it.
 #endif
@@ -582,13 +613,29 @@ BIF_DECL(BIF_DllCall)
 		LPTSTR return_type_string = TokenToString(token); // If non-numeric it will return "", which is detected as invalid below.
 
 		// 64-bit note: The calling convention detection code is preserved here for script compatibility.
-
-		if (!_tcsnicmp(return_type_string, _T("CDecl"), 5)) // Alternate calling convention.
+		// On ARM64, the C variadic calling convention passes all arguments (including floating-point
+		// ones) in general-purpose registers, so "CDecl" (the convention scripts traditionally use
+		// for variadic C functions) and the explicit "Variadic" keyword both select it. Either
+		// keyword may be combined with the other in either order.
+		for (;;)
 		{
+			if (!_tcsnicmp(return_type_string, _T("CDecl"), 5)) // Alternate calling convention.
+			{
 #ifdef WIN32_PLATFORM
-			dll_call_mode = DC_CALL_CDECL;
+				dll_call_mode = DC_CALL_CDECL;
 #endif
-			return_type_string = omit_leading_whitespace(return_type_string + 5);
+#ifdef _M_ARM64
+				is_variadic = true;
+#endif
+				return_type_string = omit_leading_whitespace(return_type_string + 5);
+			}
+			else if (!_tcsnicmp(return_type_string, _T("Variadic"), 8)) // C variadic calling convention.
+			{
+				is_variadic = true;
+				return_type_string = omit_leading_whitespace(return_type_string + 8);
+			}
+			else
+				break;
 			if (!*return_type_string)
 			{	// Take a shortcut since we know this empty string will be used as "Int":
 				return_attrib.type = DLL_ARG_INT;
@@ -785,7 +832,7 @@ has_valid_return_type:
 	return_value = DynaCall(dll_call_mode, function, dyna_param, arg_count, exception_occurred, NULL, 0);
 #endif
 #ifdef _WIN64
-	return_value = DynaCall(function, dyna_param, arg_count, exception_occurred);
+	return_value = DynaCall(function, dyna_param, arg_count, exception_occurred, is_variadic);
 #endif
 
 	if (*Var::sEmptyString)

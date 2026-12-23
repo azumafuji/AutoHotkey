@@ -35,10 +35,29 @@ cb_call
     mov     x0, x21
     mov     x1, x20
     bl      RegisterCallbackCStub
+RegisterCallbackAsmStub_epilog
     mov     sp, x29
     ldp     x19, x20, [sp, #16]
     ldp     x21, x22, [sp, #32]
     ldp     x29, x30, [sp], #48
     ret
+RegisterCallbackAsmStub_end
     ENDP
+
+    AREA    |.pdata|, ALIGN=2, READONLY
+    DCD     RegisterCallbackAsmStub
+    RELOC   2
+    DCD     |$unwind$RegisterCallbackAsmStub|
+    RELOC   2
+
+    AREA    |.xdata|, ALIGN=2, READONLY
+|$unwind$RegisterCallbackAsmStub|
+    DCD     (((|$xdata_end$RegisterCallbackAsmStub| - |$xdata_prolog$RegisterCallbackAsmStub|)/4) :SHL: 27) :OR: (1 :SHL: 22) :OR: ((RegisterCallbackAsmStub_end - RegisterCallbackAsmStub)/4)
+    DCD     (((|$xdata_epilog$RegisterCallbackAsmStub| - |$xdata_prolog$RegisterCallbackAsmStub|) :SHL: 22) :OR: ((RegisterCallbackAsmStub_epilog - RegisterCallbackAsmStub)/4))
+|$xdata_prolog$RegisterCallbackAsmStub|
+    DCB     0xE1, 0xC8, 0x84, 0xC8, 0x02, 0x85, 0xE3, 0xE4
+|$xdata_epilog$RegisterCallbackAsmStub|
+    DCB     0xE1, 0xC8, 0x02, 0xC8, 0x84, 0x85, 0xE4
+    ALIGN   4
+|$xdata_end$RegisterCallbackAsmStub|
     END
