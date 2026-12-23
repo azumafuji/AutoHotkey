@@ -253,19 +253,12 @@ DYNARESULT DynaCall(void *aFunction, DYNAPARM aParam[], int aParamCount, DWORD &
 		DWORD_PTR value = DynaParamToElement(param);
 		bool is_float = !param.passed_by_address
 			&& (param.type == DLL_ARG_FLOAT || param.type == DLL_ARG_DOUBLE);
-		DWORD_PTR fp_value = (param.type == DLL_ARG_FLOAT && !param.passed_by_address)
-			? (DWORD)param.value_int : value; // Clear the upper bits of a single-precision value.
 		if (aVariadic)
 		{
-			// C variadic ABI: every argument is passed in the general-purpose register/stack sequence.
-			if (is_float && fpReg < 8)
-				fpRegArgs[fpReg++] = fp_value; // Also populate FP registers, for non-variadic functions called as CDecl.
+			// Windows ARM64 variadic ABI: every argument is passed in the general-purpose register/stack sequence.
+			// Pass the declared type unchanged; variadic float arguments must be declared as Double by the caller.
 			if (param.type == DLL_ARG_FLOAT && !param.passed_by_address)
-			{
-				// C default argument promotion converts float to double for variadic calls.
-				double promoted = (double)param.value_float;
-				value = *(DWORD_PTR *)&promoted;
-			}
+				value = (DWORD)param.value_int; // Raw single-precision bits for a named fixed float parameter.
 			if (intReg < 8)
 				intRegArgs[intReg++] = value;
 			else
@@ -273,6 +266,8 @@ DYNARESULT DynaCall(void *aFunction, DYNAPARM aParam[], int aParamCount, DWORD &
 		}
 		else if (is_float)
 		{
+			DWORD_PTR fp_value = (param.type == DLL_ARG_FLOAT && !param.passed_by_address)
+				? (DWORD)param.value_int : value; // Clear the upper bits of a single-precision value.
 			if (fpReg < 8)
 				fpRegArgs[fpReg++] = fp_value;
 			else
@@ -594,7 +589,7 @@ BIF_DECL(BIF_DllCall)
 
 	// Determine the type of return value.
 	DYNAPARM return_attrib = {0}; // Init all to default in case ConvertDllArgType() isn't called below. This struct holds the type and other attributes of the function's return value.
-	bool is_variadic = false; // C variadic calling convention (selected by "Variadic", or by "CDecl" on ARM64).
+	bool is_variadic = false; // C variadic calling convention (selected by "Variadic").
 	(void)is_variadic;
 #ifdef WIN32_PLATFORM
 	int dll_call_mode = DC_CALL_STD; // Set default.  Can be overridden to DC_CALL_CDECL and flags can be OR'd into it.
@@ -613,10 +608,12 @@ BIF_DECL(BIF_DllCall)
 		LPTSTR return_type_string = TokenToString(token); // If non-numeric it will return "", which is detected as invalid below.
 
 		// 64-bit note: The calling convention detection code is preserved here for script compatibility.
-		// On ARM64, the C variadic calling convention passes all arguments (including floating-point
-		// ones) in general-purpose registers, so "CDecl" (the convention scripts traditionally use
-		// for variadic C functions) and the explicit "Variadic" keyword both select it. Either
-		// keyword may be combined with the other in either order.
+		// On x64, calling convention keywords are ignored and floating-point arguments are passed in
+		// both general-purpose and SIMD registers, so fixed and variadic functions both work.
+		// On ARM64, "Variadic" selects the C variadic ABI (all arguments in general-purpose
+		// registers), while "CDecl" is ignored like on x64 so fixed-prototype calls use AAPCS64.
+		// On 32-bit, "CDecl" selects caller stack cleanup and "Variadic" implies it.
+		// Either keyword may be combined with the other in either order.
 		for (;;)
 		{
 			if (!_tcsnicmp(return_type_string, _T("CDecl"), 5)) // Alternate calling convention.
@@ -624,14 +621,14 @@ BIF_DECL(BIF_DllCall)
 #ifdef WIN32_PLATFORM
 				dll_call_mode = DC_CALL_CDECL;
 #endif
-#ifdef _M_ARM64
-				is_variadic = true;
-#endif
 				return_type_string = omit_leading_whitespace(return_type_string + 5);
 			}
 			else if (!_tcsnicmp(return_type_string, _T("Variadic"), 8)) // C variadic calling convention.
 			{
 				is_variadic = true;
+#ifdef WIN32_PLATFORM
+				dll_call_mode = DC_CALL_CDECL; // Variadic functions use the C calling convention.
+#endif
 				return_type_string = omit_leading_whitespace(return_type_string + 8);
 			}
 			else
