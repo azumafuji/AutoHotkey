@@ -1,4 +1,4 @@
-﻿/*
+/*
 AutoHotkey
 
 Copyright 2003-2009 Chris Mallett (support@autohotkey.com)
@@ -33,7 +33,10 @@ struct RCCallbackFunc // Used by BIF_CallbackCreate() and related.
 	ULONG data4;	//59 84 C4 nn
 	USHORT data5;	//FF E1
 #endif
-#ifdef _WIN64
+#if defined(_M_ARM64)
+	ULONG code[4];
+	void (*stub)();
+#elif defined(_WIN64)
 	UINT64 data1; // 0xfffffffff9058d48
 	UINT64 data2; // 0x9090900000000325
 	void (*stub)();
@@ -52,7 +55,7 @@ extern "C" void RegisterCallbackAsmStub();
 #endif
 
 
-UINT_PTR CALLBACK RegisterCallbackCStub(UINT_PTR *params, char *address) // Used by BIF_RegisterCallback().
+extern "C" UINT_PTR CALLBACK RegisterCallbackCStub(UINT_PTR *params, char *address) // Used by BIF_RegisterCallback().
 // JGR: On Win32 parameters are always 4 bytes wide. The exceptions are functions which work on the FPU stack
 // (not many of those). Win32 is quite picky about the stack always being 4 byte-aligned, (I have seen only one
 // application which defied that and it was a patched ported DOS mixed mode application). The Win32 calling
@@ -250,7 +253,13 @@ bif_impl FResult CallbackCreate(IObject *func, optl<StrArg> aOptions, optl<int> 
 	cb.data5=0xE1FF; // jmp ecx -- FF E1 ;return
 #endif
 
-#ifdef _WIN64
+#if defined(_M_ARM64)
+	cb.code[0] = 0x10000011; // adr x17, .
+	cb.code[1] = 0x58000070; // ldr x16, [pc, #12]
+	cb.code[2] = 0xD61F0200; // br x16
+	cb.code[3] = 0xD503201F; // nop
+	cb.stub = RegisterCallbackAsmStub;
+#elif defined(_WIN64)
 	/* Adapted from http://www.dyncall.org/
 		lea rax, (rip)  # copy RIP (=p?) to RAX and use address in
 		jmp [rax+16]    # 'entry' (stored at RIP+16) for jump
@@ -277,6 +286,7 @@ bif_impl FResult CallbackCreate(IObject *func, optl<StrArg> aOptions, optl<int> 
 	// protection of the page of memory in which the callback resides to allow it to execute:
 	DWORD dwOldProtect;
 	VirtualProtect(callbackfunc, sizeof(RCCallbackFunc), PAGE_EXECUTE_READWRITE, &dwOldProtect);
+	FlushInstructionCache(GetCurrentProcess(), callbackfunc, sizeof(RCCallbackFunc));
 
 	aRetVal = (UINT_PTR)callbackfunc; // Yield the callable address as the result.
 	return OK;

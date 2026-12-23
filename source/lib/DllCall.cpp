@@ -1,4 +1,4 @@
-﻿/*
+/*
 AutoHotkey
 
 Copyright 2003-2009 Chris Mallett (support@autohotkey.com)
@@ -71,7 +71,12 @@ struct DYNAPARM
 
 #ifdef _WIN64
 // This function was borrowed from http://dyncall.org/
+#ifdef _M_ARM64
+extern "C" UINT_PTR PerformDynaCall(size_t stackArgsSize, DWORD_PTR* stackArgs,
+	DWORD_PTR* intRegArgs, DWORD_PTR* fpRegArgs, void* aFunction);
+#else
 extern "C" UINT_PTR PerformDynaCall(size_t stackArgsSize, DWORD_PTR* stackArgs, DWORD_PTR* regArgs, void* aFunction);
+#endif
 
 // Retrieve a float or double return value.  These don't actually do anything, since the value we
 // want is already in the xmm0 register which is used to return float or double values.
@@ -233,6 +238,27 @@ DYNARESULT DynaCall(void *aFunction, DYNAPARM aParam[], int aParamCount, DWORD &
 #ifdef _WIN64
 
 	int params_left = aParamCount;
+#ifdef _M_ARM64
+	DWORD_PTR intRegArgs[8] = {};
+	DWORD_PTR fpRegArgs[8] = {};
+	DWORD_PTR* stackArgs = aParamCount ? (DWORD_PTR*)_alloca(aParamCount * sizeof(DWORD_PTR)) : NULL;
+	size_t stackArgCount = 0;
+	int intReg = 0, fpReg = 0;
+	for (int i = 0; i < aParamCount; ++i)
+	{
+		DYNAPARM &param = aParam[i];
+		DWORD_PTR value = DynaParamToElement(param);
+		bool is_fp = !param.passed_by_address
+			&& (param.type == DLL_ARG_FLOAT || param.type == DLL_ARG_DOUBLE);
+		if (is_fp && fpReg < 8)
+			fpRegArgs[fpReg++] = value;
+		else if (!is_fp && intReg < 8)
+			intRegArgs[intReg++] = value;
+		else
+			stackArgs[stackArgCount++] = value;
+	}
+	size_t stackArgsSize = stackArgCount * sizeof(DWORD_PTR);
+#else
 	DWORD_PTR regArgs[4];
 	DWORD_PTR* stackArgs = NULL;
 	size_t stackArgsSize = 0;
@@ -250,11 +276,16 @@ DYNARESULT DynaCall(void *aFunction, DYNAPARM aParam[], int aParamCount, DWORD &
 		for(int i = 0; i < params_left; i ++)
 			stackArgs[i] = DynaParamToElement(aParam[i+4]);
 	}
+#endif
 
 	// Call the function.
 	__try
 	{
+#ifdef _M_ARM64
+		Res.UIntPtr = PerformDynaCall(stackArgsSize, stackArgs, intRegArgs, fpRegArgs, aFunction);
+#else
 		Res.UIntPtr = PerformDynaCall(stackArgsSize, stackArgs, regArgs, aFunction);
+#endif
 	}
 	__except(EXCEPTION_EXECUTE_HANDLER)
 	{

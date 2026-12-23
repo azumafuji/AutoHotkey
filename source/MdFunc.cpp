@@ -108,7 +108,7 @@ MdFunc::MdFunc(LPCTSTR aName, void *aMcFunc, MdType aRetType, MdType *aArg, UINT
 			else if (aArg[i] == MdType::RetVal)
 				retval = true;
 		}
-#ifndef _WIN64
+#if !defined(_WIN64) && !defined(_M_ARM64)
 		if (MdType_Is64bit(aArg[i]) && out == MdType::Void && !opt) // out and opt parameters are excluded because they are passed by address.
 			++ac;
 #endif
@@ -382,7 +382,7 @@ bool MdFunc::Call(ResultToken &aResultToken, ExprTokenType *aParam[], int aParam
 			void *target = &arg_value;
 			if (opt) // Optional values are represented by a pointer to a value.
 				arg_value = (UINT_PTR)(target = _alloca(8));
-#ifndef _WIN64
+#if !defined(_WIN64) && !defined(_M_ARM64)
 			if (MdType_Is64bit(arg_type))
 			{
 				*(__int64*)target = nt.value_int64;
@@ -570,7 +570,7 @@ bool MdFunc::ArgIsOutputVar(int aIndex)
 		}
 		if (aIndex == 0)
 			return out != MdType::Void;
-#ifndef _WIN64
+#if !defined(_WIN64) && !defined(_M_ARM64)
 		if (MdType_Is64bit(*atp))
 			++ai;
 #endif
@@ -596,7 +596,7 @@ bool MdFunc::ArgIsOptional(int aIndex)
 		}
 		if (aIndex == 0)
 			return opt;
-#ifndef _WIN64
+#if !defined(_WIN64) && !defined(_M_ARM64)
 		if (MdType_Is64bit(*atp))
 			++ai;
 #endif

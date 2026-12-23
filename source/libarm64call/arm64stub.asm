@@ -1,0 +1,44 @@
+; Windows ARM64 callback bridge. The generated thunk supplies its address in x17.
+    AREA    |.text|, CODE, READONLY, ALIGN=2
+    IMPORT  RegisterCallbackCStub
+    EXPORT  RegisterCallbackAsmStub
+RegisterCallbackAsmStub PROC
+    mov     x9, sp
+    stp     x29, x30, [sp, #-48]!
+    stp     x19, x20, [sp, #16]
+    stp     x21, x22, [sp, #32]
+    mov     x29, sp
+    mov     x19, x9
+    mov     x20, x17
+    ldrb    w9, [x20, #24]
+    mov     x10, #8
+    cmp     x9, x10
+    csel    x10, x9, x10, hi
+    lsl     x10, x10, #3
+    add     x10, x10, #15
+    and     x10, x10, #0xFFFFFFFFFFFFFFF0
+    sub     sp, sp, x10
+    mov     x21, sp
+    stp     x0, x1, [x21]
+    stp     x2, x3, [x21, #16]
+    stp     x4, x5, [x21, #32]
+    stp     x6, x7, [x21, #48]
+    subs    x9, x9, #8
+    b.le    cb_call
+    add     x10, x21, #64
+cb_copy_stack
+    ldr     x11, [x19], #8
+    str     x11, [x10], #8
+    subs    x9, x9, #1
+    b.ne    cb_copy_stack
+cb_call
+    mov     x0, x21
+    mov     x1, x20
+    bl      RegisterCallbackCStub
+    mov     sp, x29
+    ldp     x19, x20, [sp, #16]
+    ldp     x21, x22, [sp, #32]
+    ldp     x29, x30, [sp], #48
+    ret
+    ENDP
+    END
